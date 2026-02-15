@@ -1,0 +1,75 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// 用户表
+model User {
+  id              BigInt    @id @default(autoincrement())
+  openid          String    @unique // 微信openid
+  nickname        String?
+  avatar          String?
+  phone           String?
+  credits         Int       @default(0) // 剩余点数
+  memberExpiredAt DateTime? // 会员过期时间
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  generations Generation[]
+  payments    Payment[]
+
+  @@map("users")
+}
+
+// 生成记录表
+model Generation {
+  id                BigInt   @id @default(autoincrement())
+  userId            BigInt
+  productName       String
+  productFeatures   String
+  style             String
+  generatedTitle    String
+  generatedContent  String   @db.Text
+  creditsUsed       Int      @default(1)
+  createdAt         DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@map("generations")
+}
+
+// 支付订单表
+model Payment {
+  id            BigInt     @id @default(autoincrement())
+  orderNo       String     @unique
+  userId        BigInt
+  productType   String // single, monthly, yearly
+  amount        Decimal    @db.Decimal(10, 2)
+  status        String     @default("pending") // pending, paid, failed
+  transactionId String?
+  paidAt        DateTime?
+  createdAt     DateTime   @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@map("payments")
+}
+
+// Prompt模板表
+model PromptTemplate {
+  id               Int     @id @default(autoincrement())
+  name             String
+  style            String  @unique
+  systemPrompt     String  @db.Text
+  userPromptTemplate String @db.Text
+  isActive         Boolean @default(true)
+
+  @@map("prompt_templates")
+}
