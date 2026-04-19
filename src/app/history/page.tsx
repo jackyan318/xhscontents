@@ -27,11 +27,10 @@ function formatTime(date: Date | string): string {
 
 export default function HistoryPage() {
   const router = useRouter();
-  const { user, token, isAuthenticated, checkAuth, isLoading: authLoading } = useAuthStore();
+  const { token, isAuthenticated, checkAuth, isLoading: authLoading } = useAuthStore();
   const [items, setItems] = useState<Generation[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -73,7 +72,6 @@ export default function HistoryPage() {
       if (data.success) {
         setItems(data.data.items);
         setTotal(data.data.total);
-        setHasMore(data.data.hasMore);
       } else {
         setError(data.error || '获取历史记录失败');
       }

@@ -1,12 +1,33 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { parseXml, verifyPaySignature, buildSuccessXml, buildFailXml } from '@/lib/wechat-pay';
+import { assertWechatPayConfigured, parseXml, verifyPaySignature, buildSuccessXml, buildFailXml } from '@/lib/wechat-pay';
 import { grantPlanBenefits } from '@/lib/credits';
+
+function getRequiredEnv(name: string): string {
+  const value = process.env[name];
+  if (!value || !value.trim()) {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
+  return value.trim();
+}
+
+function parseTotalFeeInCents(totalFeeRaw?: string): number | null {
+  if (!totalFeeRaw) return null;
+  const parsed = Number.parseInt(totalFeeRaw, 10);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    return null;
+  }
+  return parsed;
+}
 
 export async function POST(request: NextRequest) {
   try {
+    assertWechatPayConfigured();
+
     const body = await request.text();
     const params = parseXml(body);
+    const expectedAppId = getRequiredEnv('WECHAT_APPID');
+    const expectedMchId = getRequiredEnv('WECHAT_MCH_ID');
 
     // 验证签名
     const sign = params.sign;
@@ -27,16 +48,85 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    const orderNo = params.out_trade_no;
-    const transactionId = params.transaction_id;
+    if (params.appid !== expectedAppId || params.mch_id !== expectedMchId) {
+      console.error('Payment notify appid/mch_id mismatch:', {
+        appid: params.appid,
+        mch_id: params.mch_id,
+      });
+      return new Response(buildFailXml('商户信息不匹配'), {
+        status: 200,
+        headers: { 'Content-Type': 'application/xml' },
+      });
+    }
 
-    // 查找订单
-    const payment = await prisma.payment.findUnique({
-      where: { orderNo },
-      include: { user: true },
+    const totalFeeInCents = parseTotalFeeInCents(params.total_fee);
+    if (!totalFeeInCents) {
+      console.error('Payment notify invalid total_fee:', params.total_fee);
+      return new Response(buildFailXml('支付金额无效'), {
+        status: 200,
+        headers: { 'Content-Type': 'application/xml' },
+      });
+    }
+
+    const orderNo = params.out_trade_no?.trim();
+    const transactionId = params.transaction_id?.trim();
+
+    if (!orderNo || !transactionId) {
+      console.error('Payment notify missing orderNo or transactionId:', params);
+      return new Response(buildFailXml('参数缺失'), {
+        status: 200,
+        headers: { 'Content-Type': 'application/xml' },
+      });
+    }
+
+    const processResult = await prisma.$transaction(async (tx) => {
+      const payment = await tx.payment.findUnique({
+        where: { orderNo },
+        select: {
+          id: true,
+          userId: true,
+          productType: true,
+          status: true,
+          amount: true,
+        },
+      });
+
+      if (!payment) {
+        return 'not_found';
+      }
+
+      if (payment.status === 'paid') {
+        return 'already_paid';
+      }
+
+      const expectedFeeInCents = Math.round(Number(payment.amount) * 100);
+      if (expectedFeeInCents !== totalFeeInCents) {
+        return 'amount_mismatch';
+      }
+
+      const updated = await tx.payment.updateMany({
+        where: {
+          id: payment.id,
+          status: {
+            not: 'paid',
+          },
+        },
+        data: {
+          status: 'paid',
+          transactionId,
+          paidAt: new Date(),
+        },
+      });
+
+      if (updated.count === 0) {
+        return 'already_paid';
+      }
+
+      await grantPlanBenefits(payment.userId.toString(), payment.productType, tx);
+      return 'paid';
     });
 
-    if (!payment) {
+    if (processResult === 'not_found') {
       console.error('Payment not found:', orderNo);
       return new Response(buildFailXml('订单不存在'), {
         status: 200,
@@ -44,30 +134,12 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // 检查订单状态，避免重复处理
-    if (payment.status === 'paid') {
-      return new Response(buildSuccessXml(), {
+    if (processResult === 'amount_mismatch') {
+      console.error('Payment amount mismatch:', { orderNo, totalFeeInCents });
+      return new Response(buildFailXml('支付金额不匹配'), {
         status: 200,
         headers: { 'Content-Type': 'application/xml' },
       });
-    }
-
-    // 更新订单状态
-    await prisma.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: 'paid',
-        transactionId,
-        paidAt: new Date(),
-      },
-    });
-
-    // 发放权益
-    try {
-      await grantPlanBenefits(payment.userId.toString(), payment.productType);
-    } catch (benefitError) {
-      console.error('Grant plan benefits error:', benefitError);
-      // 权益发放失败，但订单已支付，需要人工处理
     }
 
     return new Response(buildSuccessXml(), {

@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import Image from 'next/image';
 import { Button } from '@/components/ui/button';
 import { Sparkles, User, Crown } from 'lucide-react';
 import { useAuthStore } from '@/stores';
@@ -30,9 +31,12 @@ export function Header() {
               </Link>
               <div className="flex items-center gap-2">
                 {user?.avatar && (
-                  <img
+                  <Image
                     src={user.avatar}
                     alt={user.nickname || '用户头像'}
+                    width={32}
+                    height={32}
+                    unoptimized
                     className="h-8 w-8 rounded-full"
                   />
                 )}

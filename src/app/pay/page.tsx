@@ -12,11 +12,66 @@ import { useAuthStore } from '@/stores';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || '';
 
+type WeixinPayParams = {
+  appId: string;
+  timeStamp: string;
+  nonceStr: string;
+  package: string;
+  signType: string;
+  paySign: string;
+};
+
+type WeixinPayResult = {
+  err_msg?: string;
+};
+
+type WeixinJSBridgeLike = {
+  invoke: (
+    method: 'getBrandWCPayRequest',
+    params: WeixinPayParams,
+    callback: (result: WeixinPayResult) => void
+  ) => void;
+};
+
+declare global {
+  interface Window {
+    WeixinJSBridge?: WeixinJSBridgeLike;
+  }
+}
+
+function waitForWeixinBridge(timeoutMs = 5000): Promise<WeixinJSBridgeLike | null> {
+  if (typeof window === 'undefined') {
+    return Promise.resolve(null);
+  }
+
+  if (window.WeixinJSBridge) {
+    return Promise.resolve(window.WeixinJSBridge);
+  }
+
+  return new Promise((resolve) => {
+    const onReady = () => {
+      cleanup();
+      resolve(window.WeixinJSBridge ?? null);
+    };
+
+    const cleanup = () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('WeixinJSBridgeReady', onReady as EventListener);
+    };
+
+    document.addEventListener('WeixinJSBridgeReady', onReady as EventListener, false);
+    const timer = window.setTimeout(() => {
+      cleanup();
+      resolve(window.WeixinJSBridge ?? null);
+    }, timeoutMs);
+  });
+}
+
 function PayContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
   const planId = searchParams.get('plan') || 'single';
-  const { user, token, isAuthenticated, checkAuth, isLoading: authLoading } = useAuthStore();
+  const { token, isAuthenticated, checkAuth, isLoading: authLoading } = useAuthStore();
 
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,17 +122,6 @@ function PayContent() {
     setError('支付超时，请稍后在订单中查看');
   };
 
-  // 开发环境模拟支付成功
-  const mockPaymentSuccess = async (orderNo: string) => {
-    setPaymentStatus('checking');
-
-    // 模拟支付处理时间
-    await new Promise((resolve) => setTimeout(resolve, 2000));
-
-    // 开发环境直接标记为成功
-    setPaymentStatus('success');
-  };
-
   const handlePay = async () => {
     if (!token) {
       router.push(`/login?from=/pay?plan=${planId}`);
@@ -109,19 +153,14 @@ function PayContent() {
 
       setOrderNo(data.data.orderNo);
 
-      // 开发环境：模拟支付
-      if (process.env.NODE_ENV === 'development') {
-        await mockPaymentSuccess(data.data.orderNo);
-        return;
-      }
-
       // 生产环境：调起微信支付
       const payParams = data.data.payParams;
+      const weixinBridge = await waitForWeixinBridge();
 
       // 检查是否在微信环境
-      if (typeof window !== 'undefined' && (window as any).WeixinJSBridge) {
+      if (weixinBridge) {
         // 微信 JS-SDK 支付
-        (window as any).WeixinJSBridge.invoke(
+        weixinBridge.invoke(
           'getBrandWCPayRequest',
           {
             appId: payParams.appId,
@@ -131,22 +170,25 @@ function PayContent() {
             signType: payParams.signType,
             paySign: payParams.paySign,
           },
-          (res: any) => {
-            if (res.err_msg === 'get_brand_wcpay_request:ok') {
+          (res) => {
+            const errMsg = (res.err_msg || '').toLowerCase();
+
+            if (errMsg.includes(':ok')) {
               // 支付成功，轮询状态
               setPaymentStatus('checking');
-              pollPaymentStatus(data.data.orderNo);
+              void pollPaymentStatus(data.data.orderNo);
+            } else if (errMsg.includes(':cancel')) {
+              setPaymentStatus('failed');
+              setError('你已取消支付');
             } else {
               setPaymentStatus('failed');
-              setError('支付已取消');
+              setError('支付失败，请稍后重试');
             }
           }
         );
       } else {
-        // 非微信环境，显示二维码或跳转
-        // 这里简化处理，轮询状态
-        setPaymentStatus('checking');
-        pollPaymentStatus(data.data.orderNo);
+        setPaymentStatus('failed');
+        setError('请在微信内打开当前页面完成支付');
       }
     } catch (err) {
       console.error('Pay error:', err);
@@ -226,10 +268,10 @@ function PayContent() {
         <div className="flex items-center justify-between py-4 border-t">
           <span className="text-muted-foreground">应付金额</span>
           <div className="text-right">
-            <span className="text-3xl font-bold">${selectedPlan.price}</span>
+            <span className="text-3xl font-bold">¥{selectedPlan.price}</span>
             {selectedPlan.originalPrice && (
               <span className="ml-2 text-sm text-muted-foreground line-through">
-                ${selectedPlan.originalPrice}
+                ¥{selectedPlan.originalPrice}
               </span>
             )}
           </div>
@@ -242,16 +284,27 @@ function PayContent() {
           </div>
         )}
 
+        {(paymentStatus === 'paying' || paymentStatus === 'checking') && orderNo && (
+          <div className="p-3 text-xs text-muted-foreground bg-muted/40 rounded-md">
+            订单号：{orderNo}
+          </div>
+        )}
+
         {/* 支付按钮 */}
         <Button
           className="w-full h-12 bg-[#07C160] hover:bg-[#06AD56] text-white text-lg"
           onClick={handlePay}
-          disabled={isLoading}
+          disabled={isLoading || paymentStatus === 'checking'}
         >
           {isLoading ? (
             <>
               <Loader2 className="h-5 w-5 animate-spin mr-2" />
               {paymentStatus === 'paying' ? '正在创建订单...' : '正在确认支付...'}
+            </>
+          ) : paymentStatus === 'checking' ? (
+            <>
+              <Loader2 className="h-5 w-5 animate-spin mr-2" />
+              正在确认支付结果...
             </>
           ) : (
             '微信支付'
@@ -262,11 +315,6 @@ function PayContent() {
           支付即表示您同意我们的服务条款
         </p>
 
-        {process.env.NODE_ENV === 'development' && (
-          <p className="text-center text-xs text-muted-foreground">
-            开发模式：点击支付将模拟支付成功
-          </p>
-        )}
       </CardContent>
     </Card>
   );

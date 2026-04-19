@@ -40,14 +40,14 @@ function PricingCard({ plan, onSelect }: PricingCardProps) {
       <CardContent className="flex-1 flex flex-col">
         <div className="text-center mb-6">
           <div className="flex items-baseline justify-center gap-1">
-            <span className="text-4xl font-bold">${plan.price}</span>
+            <span className="text-4xl font-bold">¥{plan.price}</span>
             {plan.id !== 'single' && (
               <span className="text-muted-foreground">/月</span>
             )}
           </div>
           {plan.originalPrice && (
             <p className="text-sm text-muted-foreground line-through mt-1">
-              原价 ${plan.originalPrice}
+              原价 ¥{plan.originalPrice}
             </p>
           )}
         </div>

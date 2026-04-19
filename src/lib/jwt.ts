@@ -1,11 +1,20 @@
 import jwt from 'jsonwebtoken';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'your-jwt-secret-key-at-least-32-characters';
 const JWT_EXPIRES_IN = '2h';
 const JWT_REFRESH_EXPIRES_IN = '7d';
+const MIN_SECRET_LENGTH = 32;
+
+function getJwtSecret(): string {
+  const secret = process.env.JWT_SECRET;
+  if (!secret || secret.length < MIN_SECRET_LENGTH) {
+    throw new Error(`JWT_SECRET is missing or too short (min ${MIN_SECRET_LENGTH} chars)`);
+  }
+  return secret;
+}
 
 export interface TokenPayload {
   userId: string;
+  tokenType: 'access' | 'refresh';
 }
 
 export interface DecodedToken extends TokenPayload {
@@ -17,23 +26,29 @@ export interface DecodedToken extends TokenPayload {
  * 生成访问令牌
  */
 export function generateAccessToken(userId: string): string {
-  return jwt.sign({ userId }, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+  return jwt.sign({ userId, tokenType: 'access' }, getJwtSecret(), { expiresIn: JWT_EXPIRES_IN });
 }
 
 /**
  * 生成刷新令牌
  */
 export function generateRefreshToken(userId: string): string {
-  return jwt.sign({ userId }, JWT_SECRET, { expiresIn: JWT_REFRESH_EXPIRES_IN });
+  return jwt.sign({ userId, tokenType: 'refresh' }, getJwtSecret(), { expiresIn: JWT_REFRESH_EXPIRES_IN });
 }
 
 /**
  * 验证令牌
  */
-export function verifyToken(token: string): TokenPayload | null {
+export function verifyToken(token: string, expectedType?: TokenPayload['tokenType']): TokenPayload | null {
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as DecodedToken;
-    return { userId: decoded.userId };
+    const decoded = jwt.verify(token, getJwtSecret()) as DecodedToken;
+    if (!decoded.userId || !decoded.tokenType) {
+      return null;
+    }
+    if (expectedType && decoded.tokenType !== expectedType) {
+      return null;
+    }
+    return { userId: decoded.userId, tokenType: decoded.tokenType };
   } catch (error) {
     console.error('Token verification failed:', error);
     return null;

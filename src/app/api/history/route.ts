@@ -11,8 +11,12 @@ export async function GET(request: NextRequest) {
     }
 
     const { searchParams } = new URL(request.url);
-    const page = parseInt(searchParams.get('page') || '1', 10);
-    const pageSize = parseInt(searchParams.get('pageSize') || '10', 10);
+    const rawPage = Number.parseInt(searchParams.get('page') || '1', 10);
+    const rawPageSize = Number.parseInt(searchParams.get('pageSize') || '10', 10);
+    const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+    const pageSize = Number.isInteger(rawPageSize) && rawPageSize > 0
+      ? Math.min(rawPageSize, 50)
+      : 10;
     const skip = (page - 1) * pageSize;
 
     // 查询总数

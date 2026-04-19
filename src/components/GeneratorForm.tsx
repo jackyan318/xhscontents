@@ -1,15 +1,16 @@
 'use client';
 
-import { useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Sparkles, Loader2 } from 'lucide-react';
+import { useRouter } from 'next/navigation';
 import { useGeneratorStore, useAuthStore } from '@/stores';
 import { StyleSelector } from './StyleSelector';
 import { GenerateResponse } from '@/types';
 
 export function GeneratorForm() {
+  const router = useRouter();
   const {
     productName,
     productFeatures,
@@ -22,13 +23,14 @@ export function GeneratorForm() {
     isGenerating,
   } = useGeneratorStore();
 
-  const { isAuthenticated, hasValidMembership, hasCredits } = useAuthStore();
-
-  const canGenerate = isAuthenticated()
-    ? hasValidMembership() || hasCredits()
-    : true; // 未登录时允许生成（会提示登录）
+  const { isAuthenticated } = useAuthStore();
 
   const handleGenerate = async () => {
+    if (!isAuthenticated()) {
+      router.push('/login?from=/');
+      return;
+    }
+
     if (!productName.trim()) {
       setError('请输入产品名称');
       return;
@@ -57,12 +59,22 @@ export function GeneratorForm() {
 
       const data: GenerateResponse = await response.json();
 
+      if (response.status === 401) {
+        setError('登录状态已过期，请重新登录');
+        return;
+      }
+
+      if (response.status === 402) {
+        setError(data.error || '积分不足，请购买套餐后继续');
+        return;
+      }
+
       if (data.success && data.data) {
         setResult(data.data);
       } else {
         setError(data.error || '生成失败，请重试');
       }
-    } catch (err) {
+    } catch {
       setError('网络错误，请检查网络连接');
     } finally {
       setIsGenerating(false);

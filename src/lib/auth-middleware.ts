@@ -18,7 +18,7 @@ export async function getCurrentUser(request: NextRequest) {
     return null;
   }
 
-  const payload = verifyToken(token);
+  const payload = verifyToken(token, 'access');
   if (!payload) {
     return null;
   }

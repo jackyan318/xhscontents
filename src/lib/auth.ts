@@ -1,59 +1,93 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { useAuthStore } from '@/stores';
+const WECHAT_OAUTH_ACCESS_TOKEN_ENDPOINT = 'https://api.weixin.qq.com/sns/oauth2/access_token';
+const WECHAT_USERINFO_ENDPOINT = 'https://api.weixin.qq.com/sns/userinfo';
 
-// 简单的session验证（基于token）
-// 生产环境应该使用JWT或其他安全的session管理方式
+type WechatOauthTokenResponse = {
+  access_token?: string;
+  expires_in?: number;
+  refresh_token?: string;
+  openid?: string;
+  scope?: string;
+  unionid?: string;
+  errcode?: number;
+  errmsg?: string;
+};
 
-const TOKEN_HEADER = 'x-auth-token';
+type WechatUserInfoResponse = {
+  openid?: string;
+  nickname?: string;
+  headimgurl?: string;
+  errcode?: number;
+  errmsg?: string;
+};
 
-export function getTokenFromRequest(req: NextRequest): string | null {
-  return req.headers.get(TOKEN_HEADER);
+function getRequiredEnv(name: string): string {
+  const value = process.env[name];
+  if (!value || !value.trim()) {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
+  return value.trim();
 }
 
-export function createAuthResponse(
-  data: unknown,
-  status: number = 200
-): NextResponse {
-  return NextResponse.json(data, { status });
-}
-
-export function createErrorResponse(
-  message: string,
-  status: number = 400
-): NextResponse {
-  return NextResponse.json({ success: false, error: message }, { status });
-}
-
-// 模拟的微信登录验证
-// 生产环境需要调用微信API验证
 export async function verifyWechatLogin(
   code: string
 ): Promise<{ openid: string; nickname: string; avatar: string } | null> {
-  // TODO: 实现真实的微信登录验证
-  // 这里返回模拟数据用于开发
-  if (process.env.NODE_ENV === 'development') {
-    return {
-      openid: `mock_openid_${Date.now()}`,
-      nickname: '测试用户',
-      avatar: 'https://api.dicebear.com/7.x/avataaars/svg?seed=xiaohongshu',
-    };
-  }
-
-  // 生产环境调用微信API
-  const response = await fetch(
-    `https://api.weixin.qq.com/sns/jscode2session?appid=${process.env.WECHAT_APPID}&secret=${process.env.WECHAT_SECRET}&js_code=${code}&grant_type=authorization_code`
-  );
-
-  const data = await response.json();
-
-  if (data.errcode) {
-    console.error('Wechat login error:', data);
+  if (!code || !code.trim()) {
     return null;
   }
 
+  const appId = getRequiredEnv('WECHAT_APPID');
+  const appSecret = getRequiredEnv('WECHAT_SECRET');
+
+  const url = new URL(WECHAT_OAUTH_ACCESS_TOKEN_ENDPOINT);
+  url.searchParams.set('appid', appId);
+  url.searchParams.set('secret', appSecret);
+  url.searchParams.set('code', code.trim());
+  url.searchParams.set('grant_type', 'authorization_code');
+
+  const response = await fetch(url.toString());
+  if (!response.ok) {
+    console.error('Wechat login request failed:', response.status, response.statusText);
+    return null;
+  }
+
+  const tokenData = (await response.json()) as WechatOauthTokenResponse;
+  if (tokenData.errcode || !tokenData.openid) {
+    console.error('Wechat oauth token error:', tokenData);
+    return null;
+  }
+
+  const openid = tokenData.openid;
+  let nickname = `微信用户-${openid.slice(-6)}`;
+  let avatar = '';
+
+  // 只有在snsapi_userinfo授权范围时才请求用户信息
+  if (tokenData.access_token && tokenData.scope?.includes('snsapi_userinfo')) {
+    try {
+      const userInfoUrl = new URL(WECHAT_USERINFO_ENDPOINT);
+      userInfoUrl.searchParams.set('access_token', tokenData.access_token);
+      userInfoUrl.searchParams.set('openid', openid);
+      userInfoUrl.searchParams.set('lang', 'zh_CN');
+
+      const userInfoResponse = await fetch(userInfoUrl.toString());
+      if (userInfoResponse.ok) {
+        const userInfo = (await userInfoResponse.json()) as WechatUserInfoResponse;
+        if (!userInfo.errcode) {
+          nickname = userInfo.nickname?.trim() || nickname;
+          avatar = userInfo.headimgurl?.trim() || '';
+        } else {
+          console.error('Wechat userinfo error:', userInfo);
+        }
+      } else {
+        console.error('Wechat userinfo request failed:', userInfoResponse.status, userInfoResponse.statusText);
+      }
+    } catch (error) {
+      console.error('Fetch wechat userinfo failed:', error);
+    }
+  }
+
   return {
-    openid: data.openid,
-    nickname: '微信用户',
-    avatar: '',
+    openid,
+    nickname,
+    avatar,
   };
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -10,7 +11,6 @@ import {
   RefreshCw,
   Heart,
   Check,
-  Bookmark,
   Share2,
 } from 'lucide-react';
 import { useGeneratorStore } from '@/stores';
@@ -20,19 +20,32 @@ export function ResultDisplay() {
   const [copiedTitle, setCopiedTitle] = useState(false);
   const [copiedContent, setCopiedContent] = useState(false);
   const [copiedAll, setCopiedAll] = useState(false);
+  const isAuthError = !!error && (error.includes('未登录') || error.includes('登录') || error.includes('认证'));
+  const isPaymentError = !!error && (error.includes('积分不足') || error.includes('请购买') || error.includes('权益'));
 
   if (error) {
     return (
       <Card className="border-red-200 bg-red-50">
         <CardContent className="pt-6">
           <p className="text-red-600 text-center">{error}</p>
-          <Button
-            variant="outline"
-            className="mt-4 mx-auto block"
-            onClick={reset}
-          >
-            重新输入
-          </Button>
+          <div className="mt-4 flex items-center justify-center gap-3">
+            <Button
+              variant="outline"
+              onClick={reset}
+            >
+              重新输入
+            </Button>
+            {isAuthError && (
+              <Link href="/login?from=/">
+                <Button>去登录</Button>
+              </Link>
+            )}
+            {isPaymentError && (
+              <Link href="/pricing">
+                <Button>去购买套餐</Button>
+              </Link>
+            )}
+          </div>
         </CardContent>
       </Card>
     );

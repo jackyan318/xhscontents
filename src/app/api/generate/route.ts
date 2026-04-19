@@ -2,6 +2,7 @@ import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { generateWithFallback } from '@/lib/grok';
 import { getCurrentUser, unauthorizedResponse } from '@/lib/auth-middleware';
+import { checkUserPermission, consumeCredit } from '@/lib/credits';
 import { WritingStyle, GenerateResponse } from '@/types';
 
 // 简单的内存限流（生产环境应使用Redis）
@@ -30,17 +31,12 @@ export async function POST(request: NextRequest) {
   try {
     // 验证用户登录状态
     const user = await getCurrentUser(request);
-
-    // 开发环境允许未登录用户测试
-    const isDev = process.env.NODE_ENV === 'development';
-    const userId = user?.id || (isDev ? 'dev-user' : null);
-
-    if (!userId) {
+    if (!user) {
       return unauthorizedResponse();
     }
 
     // 限流检查
-    if (!checkRateLimit(userId)) {
+    if (!checkRateLimit(user.id)) {
       return Response.json(
         {
           success: false,
@@ -72,6 +68,19 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // 先检查权限，避免无权益时浪费 AI 额度
+    const permission = await checkUserPermission(user.id);
+    if (!permission.canUse) {
+      return Response.json(
+        {
+          success: false,
+          error: permission.reason || '积分不足，请购买',
+          creditsRemaining: permission.credits,
+        } as GenerateResponse,
+        { status: 402 }
+      );
+    }
+
     // 调用AI生成
     const result = await generateWithFallback(
       productName.trim(),
@@ -79,10 +88,24 @@ export async function POST(request: NextRequest) {
       style || 'zhongcao'
     );
 
-    // 保存生成记录（仅登录用户）
-    if (user) {
-      try {
-        await prisma.generation.create({
+    let creditsRemaining: number | undefined;
+    try {
+      await prisma.$transaction(async (tx) => {
+        const latestPermission = await checkUserPermission(user.id, tx);
+        if (!latestPermission.canUse) {
+          throw new Error(latestPermission.reason || '积分不足，请购买');
+        }
+
+        let creditsUsed = 0;
+        if (!latestPermission.isMember) {
+          const consumed = await consumeCredit(user.id, tx);
+          if (!consumed) {
+            throw new Error('积分不足，请购买');
+          }
+          creditsUsed = 1;
+        }
+
+        await tx.generation.create({
           data: {
             userId: BigInt(user.id),
             productName: productName.trim(),
@@ -90,23 +113,35 @@ export async function POST(request: NextRequest) {
             style: style || 'zhongcao',
             generatedTitle: result.title,
             generatedContent: result.content,
-            creditsUsed: 1,
+            creditsUsed,
           },
         });
-      } catch (dbError) {
-        console.error('Failed to save generation record:', dbError);
-        // 不影响返回结果
-      }
-    }
 
-    // 计算剩余点数
-    let creditsRemaining: number | undefined;
-    if (user) {
-      const updatedUser = await prisma.user.findUnique({
-        where: { id: BigInt(user.id) },
-        select: { credits: true },
+        const updatedUser = await tx.user.findUnique({
+          where: { id: BigInt(user.id) },
+          select: { credits: true },
+        });
+        creditsRemaining = updatedUser?.credits;
       });
-      creditsRemaining = updatedUser?.credits;
+    } catch (dbError) {
+      const message = dbError instanceof Error ? dbError.message : '生成记录保存失败';
+      if (message.includes('积分不足')) {
+        return Response.json(
+          {
+            success: false,
+            error: message,
+          } as GenerateResponse,
+          { status: 402 }
+        );
+      }
+      console.error('Failed to save generation record:', dbError);
+      return Response.json(
+        {
+          success: false,
+          error: '生成成功但写入记录失败，请稍后重试',
+        } as GenerateResponse,
+        { status: 500 }
+      );
     }
 
     return Response.json({

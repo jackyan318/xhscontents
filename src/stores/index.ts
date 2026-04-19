@@ -91,7 +91,7 @@ export const useAuthStore = create<AuthState>()(
 
           set({ isLoading: false });
           return { success: false, error: data.error || '登录失败' };
-        } catch (error) {
+        } catch {
           set({ isLoading: false });
           return { success: false, error: '网络错误，请稍后重试' };
         }

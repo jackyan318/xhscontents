@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "payment:self-check": "node scripts/payment-self-check.mjs"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",

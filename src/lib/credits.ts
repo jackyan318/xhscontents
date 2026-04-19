@@ -1,4 +1,11 @@
+import { Prisma, PrismaClient } from '@prisma/client';
 import { prisma } from './prisma';
+
+type DbClient = Pick<PrismaClient, 'user'> | Prisma.TransactionClient;
+
+function getDb(client?: DbClient): DbClient {
+  return client ?? prisma;
+}
 
 // 套餐权益配置
 export const PLAN_BENEFITS = {
@@ -10,8 +17,9 @@ export const PLAN_BENEFITS = {
 /**
  * 添加积分
  */
-export async function addCredits(userId: string, amount: number): Promise<void> {
-  await prisma.user.update({
+export async function addCredits(userId: string, amount: number, client?: DbClient): Promise<void> {
+  const db = getDb(client);
+  await db.user.update({
     where: { id: BigInt(userId) },
     data: {
       credits: {
@@ -24,10 +32,11 @@ export async function addCredits(userId: string, amount: number): Promise<void> 
 /**
  * 设置会员过期时间
  */
-export async function setMemberExpiry(userId: string, months: number): Promise<void> {
+export async function setMemberExpiry(userId: string, months: number, client?: DbClient): Promise<void> {
+  const db = getDb(client);
   const now = new Date();
   // 如果当前会员未过期，从当前过期时间延长
-  const user = await prisma.user.findUnique({
+  const user = await db.user.findUnique({
     where: { id: BigInt(userId) },
     select: { memberExpiredAt: true },
   });
@@ -40,7 +49,7 @@ export async function setMemberExpiry(userId: string, months: number): Promise<v
   const newExpiry = new Date(baseDate);
   newExpiry.setMonth(newExpiry.getMonth() + months);
 
-  await prisma.user.update({
+  await db.user.update({
     where: { id: BigInt(userId) },
     data: {
       memberExpiredAt: newExpiry,
@@ -51,8 +60,9 @@ export async function setMemberExpiry(userId: string, months: number): Promise<v
 /**
  * 消费积分
  */
-export async function consumeCredit(userId: string): Promise<boolean> {
-  const user = await prisma.user.findUnique({
+export async function consumeCredit(userId: string, client?: DbClient): Promise<boolean> {
+  const db = getDb(client);
+  const user = await db.user.findUnique({
     where: { id: BigInt(userId) },
     select: { credits: true, memberExpiredAt: true },
   });
@@ -66,13 +76,13 @@ export async function consumeCredit(userId: string): Promise<boolean> {
   }
 
   // 检查积分是否足够
-  if (user.credits <= 0) {
-    return false;
-  }
-
-  // 扣减积分
-  await prisma.user.update({
-    where: { id: BigInt(userId) },
+  const updateResult = await db.user.updateMany({
+    where: {
+      id: BigInt(userId),
+      credits: {
+        gt: 0,
+      },
+    },
     data: {
       credits: {
         decrement: 1,
@@ -80,16 +90,18 @@ export async function consumeCredit(userId: string): Promise<boolean> {
     },
   });
 
-  return true;
+  return updateResult.count > 0;
 }
 
 /**
  * 检查用户使用权限
  */
 export async function checkUserPermission(
-  userId: string
+  userId: string,
+  client?: DbClient
 ): Promise<{ canUse: boolean; reason?: string; credits: number; isMember: boolean }> {
-  const user = await prisma.user.findUnique({
+  const db = getDb(client);
+  const user = await db.user.findUnique({
     where: { id: BigInt(userId) },
     select: { credits: true, memberExpiredAt: true },
   });
@@ -116,7 +128,7 @@ export async function checkUserPermission(
 /**
  * 发放套餐权益
  */
-export async function grantPlanBenefits(userId: string, planId: string): Promise<void> {
+export async function grantPlanBenefits(userId: string, planId: string, client?: DbClient): Promise<void> {
   const benefits = PLAN_BENEFITS[planId as keyof typeof PLAN_BENEFITS];
 
   if (!benefits) {
@@ -125,11 +137,11 @@ export async function grantPlanBenefits(userId: string, planId: string): Promise
 
   // 如果是会员套餐，设置会员时间
   if (benefits.memberMonths > 0) {
-    await setMemberExpiry(userId, benefits.memberMonths);
+    await setMemberExpiry(userId, benefits.memberMonths, client);
   }
 
   // 如果是单次套餐，添加积分
   if (benefits.credits > 0 && benefits.credits < 999) {
-    await addCredits(userId, benefits.credits);
+    await addCredits(userId, benefits.credits, client);
   }
 }

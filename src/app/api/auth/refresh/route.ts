@@ -14,7 +14,7 @@ export async function POST(request: NextRequest) {
     }
 
     // 验证刷新令牌
-    const payload = verifyToken(refreshToken);
+    const payload = verifyToken(refreshToken, 'refresh');
     if (!payload) {
       return Response.json(
         { success: false, error: '刷新令牌无效或已过期' },
@@ -35,8 +35,9 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error('Refresh token error:', error);
+    const message = error instanceof Error ? error.message : '刷新令牌失败';
     return Response.json(
-      { success: false, error: '刷新令牌失败' },
+      { success: false, error: message },
       { status: 500 }
     );
   }

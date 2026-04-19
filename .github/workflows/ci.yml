@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  quality-and-payment-self-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: xianyudraft
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d xianyudraft"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/xianyudraft?schema=public
+      NEXT_PUBLIC_API_BASE: ""
+      WECHAT_APPID: wx_ci_test_appid
+      NEXT_PUBLIC_WECHAT_APPID: wx_ci_test_appid
+      WECHAT_SECRET: ci_wechat_secret
+      WECHAT_MCH_ID: "1900000109"
+      WECHAT_PAY_KEY: ci_test_pay_key_32_chars_minimum_123
+      WECHAT_PAY_NOTIFY_URL: http://127.0.0.1:3000/api/payment/notify
+      PAYMENT_SELF_CHECK_NOTIFY_URL: http://127.0.0.1:3000/api/payment/notify
+      JWT_SECRET: ci_jwt_secret_32_characters_min_length_123456
+      GROK_API_KEY: ci_dummy_grok_key
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      - name: Push Prisma Schema
+        run: npx prisma db push --skip-generate
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+
+      - name: Run Payment Self-Check
+        shell: bash
+        run: |
+          npm run dev -- --hostname 127.0.0.1 --port 3000 > /tmp/next-dev.log 2>&1 &
+          DEV_PID=$!
+
+          cleanup() {
+            kill "$DEV_PID" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          for i in {1..90}; do
+            if curl -fsS "http://127.0.0.1:3000/login" >/dev/null; then
+              echo "Next dev server is ready"
+              break
+            fi
+            sleep 2
+          done
+
+          if ! curl -fsS "http://127.0.0.1:3000/login" >/dev/null; then
+            echo "Next dev server did not become ready in time"
+            cat /tmp/next-dev.log || true
+            exit 1
+          fi
+
+          if ! npm run payment:self-check; then
+            echo "payment:self-check failed, dumping next log"
+            cat /tmp/next-dev.log || true
+            exit 1
+          fi

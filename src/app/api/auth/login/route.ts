@@ -75,8 +75,9 @@ export async function POST(request: NextRequest) {
     });
   } catch (error) {
     console.error('Login error:', error);
+    const message = error instanceof Error ? error.message : '登录失败，请稍后重试';
     return Response.json(
-      { success: false, error: '登录失败，请稍后重试' },
+      { success: false, error: message },
       { status: 500 }
     );
   }

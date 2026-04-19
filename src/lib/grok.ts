@@ -75,7 +75,7 @@ export async function generateContent(
       content: parsed.content,
       tags: parsed.tags || [],
     };
-  } catch (parseError) {
+  } catch {
     console.error('Failed to parse Grok response:', content);
     throw new Error('Failed to parse generated content');
   }

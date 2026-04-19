@@ -1,10 +1,32 @@
 import crypto from 'crypto';
 
-// 微信支付配置
-const MCH_ID = process.env.WECHAT_MCH_ID || '';
-const PAY_KEY = process.env.WECHAT_PAY_KEY || '';
-const APP_ID = process.env.WECHAT_APPID || '';
-const NOTIFY_URL = process.env.WECHAT_PAY_NOTIFY_URL || '';
+type WechatPayConfig = {
+  mchId: string;
+  payKey: string;
+  appId: string;
+  notifyUrl: string;
+};
+
+function getRequiredEnv(name: string): string {
+  const value = process.env[name];
+  if (!value || !value.trim()) {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
+  return value.trim();
+}
+
+function getWechatPayConfig(): WechatPayConfig {
+  return {
+    mchId: getRequiredEnv('WECHAT_MCH_ID'),
+    payKey: getRequiredEnv('WECHAT_PAY_KEY'),
+    appId: getRequiredEnv('WECHAT_APPID'),
+    notifyUrl: getRequiredEnv('WECHAT_PAY_NOTIFY_URL'),
+  };
+}
+
+export function assertWechatPayConfigured(): void {
+  getWechatPayConfig();
+}
 
 /**
  * 生成唯一订单号
@@ -18,16 +40,16 @@ export function generateOrderNo(): string {
 /**
  * 生成签名
  */
-function generateSign(params: Record<string, string | number>): string {
+function generateSign(params: Record<string, string | number>, payKey: string): string {
   // 按字典序排序
   const sortedKeys = Object.keys(params).sort();
   const stringA = sortedKeys
-    .filter((key) => params[key] !== '' && params[key] !== undefined)
+    .filter((key) => key !== 'sign' && params[key] !== '' && params[key] !== undefined)
     .map((key) => `${key}=${params[key]}`)
     .join('&');
 
   // 拼接 API 密钥
-  const stringSignTemp = `${stringA}&key=${PAY_KEY}`;
+  const stringSignTemp = `${stringA}&key=${payKey}`;
 
   // MD5 签名
   return crypto.createHash('md5').update(stringSignTemp).digest('hex').toUpperCase();
@@ -41,47 +63,42 @@ export async function createWechatPayOrder(params: {
   amount: number; // 单位：分
   description: string;
   openid: string;
+  clientIp?: string;
 }): Promise<{ prepayId: string; appId: string; timeStamp: string; nonceStr: string; package: string; signType: string; paySign: string }> {
-  const { orderNo, amount, description, openid } = params;
+  const { orderNo, amount, description, openid, clientIp } = params;
+  const config = getWechatPayConfig();
+
+  if (!orderNo || !description || !openid) {
+    throw new Error('Invalid payment params');
+  }
+  if (!Number.isInteger(amount) || amount <= 0) {
+    throw new Error('Amount must be a positive integer in cents');
+  }
 
   const nonceStr = crypto.randomBytes(16).toString('hex');
   const timeStamp = Math.floor(Date.now() / 1000).toString();
+  const requestIp = clientIp?.trim() || '127.0.0.1';
 
   // 统一下单请求参数
   const unifiedOrderParams: Record<string, string | number> = {
-    appid: APP_ID,
-    mch_id: MCH_ID,
+    appid: config.appId,
+    mch_id: config.mchId,
     nonce_str: nonceStr,
     body: description,
     out_trade_no: orderNo,
     total_fee: amount,
-    spbill_create_ip: '127.0.0.1', // 客户端 IP，生产环境应获取真实 IP
-    notify_url: NOTIFY_URL,
+    spbill_create_ip: requestIp,
+    notify_url: config.notifyUrl,
     trade_type: 'JSAPI',
     openid: openid,
   };
 
   // 生成签名
-  unifiedOrderParams.sign = generateSign(unifiedOrderParams);
+  unifiedOrderParams.sign = generateSign(unifiedOrderParams, config.payKey);
 
   // 构建 XML 请求
   const xmlData = buildXml(unifiedOrderParams);
 
-  // 开发环境返回模拟数据
-  if (process.env.NODE_ENV === 'development') {
-    console.log('[Dev Mode] Mock payment order created:', orderNo);
-    return {
-      prepayId: `mock_prepay_id_${Date.now()}`,
-      appId: APP_ID,
-      timeStamp,
-      nonceStr,
-      package: `prepay_id=mock_prepay_id_${Date.now()}`,
-      signType: 'MD5',
-      paySign: 'MOCK_PAY_SIGN',
-    };
-  }
-
-  // 生产环境调用微信支付 API
   try {
     const response = await fetch('https://api.mch.weixin.qq.com/pay/unifiedorder', {
       method: 'POST',
@@ -90,6 +107,10 @@ export async function createWechatPayOrder(params: {
       },
       body: xmlData,
     });
+
+    if (!response.ok) {
+      throw new Error(`Wechat pay request failed: ${response.status} ${response.statusText}`);
+    }
 
     const responseText = await response.text();
     const result = parseXml(responseText);
@@ -101,17 +122,17 @@ export async function createWechatPayOrder(params: {
 
     // 生成前端调起支付的参数
     const payParams: Record<string, string | number> = {
-      appId: APP_ID,
+      appId: config.appId,
       timeStamp,
       nonceStr,
       package: `prepay_id=${result.prepay_id}`,
       signType: 'MD5',
     };
-    payParams.paySign = generateSign(payParams);
+    payParams.paySign = generateSign(payParams, config.payKey);
 
     return {
       prepayId: result.prepay_id,
-      appId: APP_ID,
+      appId: config.appId,
       timeStamp,
       nonceStr,
       package: `prepay_id=${result.prepay_id}`,
@@ -128,7 +149,10 @@ export async function createWechatPayOrder(params: {
  * 验证支付回调签名
  */
 export function verifyPaySignature(params: Record<string, string>, sign: string): boolean {
-  const calculatedSign = generateSign(params);
+  const config = getWechatPayConfig();
+  const payload = { ...params };
+  delete payload.sign;
+  const calculatedSign = generateSign(payload, config.payKey);
   return calculatedSign === sign;
 }
 
@@ -137,12 +161,13 @@ export function verifyPaySignature(params: Record<string, string>, sign: string)
  */
 export function parseXml(xml: string): Record<string, string> {
   const result: Record<string, string> = {};
-  const regex = /<(\w+)>(?:<!\[CDATA\[(.*?)\]\]>|(.*?))<\/\1>/g;
+  const content = xml.replace(/^\s*<xml>/, '').replace(/<\/xml>\s*$/, '');
+  const regex = /<(\w+)>(?:<!\[CDATA\[(.*?)\]\]>|([^<]*))<\/\1>/g;
   let match;
 
-  while ((match = regex.exec(xml)) !== null) {
+  while ((match = regex.exec(content)) !== null) {
     const key = match[1];
-    const value = match[2] || match[3] || '';
+    const value = match[2] ?? match[3] ?? '';
     result[key] = value.trim();
   }
 
@@ -155,11 +180,7 @@ export function parseXml(xml: string): Record<string, string> {
 function buildXml(params: Record<string, string | number>): string {
   let xml = '<xml>';
   for (const [key, value] of Object.entries(params)) {
-    if (typeof value === 'string' && /[<>&'"]/.test(value)) {
-      xml += `<${key}><![CDATA[${value}]]></${key}>`;
-    } else {
-      xml += `<${key}>${value}</${key}>`;
-    }
+    xml += `<${key}><![CDATA[${value}]]></${key}>`;
   }
   xml += '</xml>';
   return xml;

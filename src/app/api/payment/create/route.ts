@@ -1,8 +1,16 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { getCurrentUser, unauthorizedResponse } from '@/lib/auth-middleware';
-import { generateOrderNo, createWechatPayOrder } from '@/lib/wechat-pay';
+import { assertWechatPayConfigured, generateOrderNo, createWechatPayOrder } from '@/lib/wechat-pay';
 import { PRICING_PLANS } from '@/types';
+
+function extractClientIp(request: NextRequest): string {
+  const xff = request.headers.get('x-forwarded-for');
+  if (xff) {
+    return xff.split(',')[0].trim();
+  }
+  return request.headers.get('x-real-ip')?.trim() || '127.0.0.1';
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -10,6 +18,7 @@ export async function POST(request: NextRequest) {
     if (!user) {
       return unauthorizedResponse();
     }
+    assertWechatPayConfigured();
 
     const body = await request.json();
     const { planId } = body;
@@ -44,6 +53,7 @@ export async function POST(request: NextRequest) {
         amount: Math.round(plan.price * 100), // 转换为分
         description: `鲜予文案-${plan.name}`,
         openid: user.openid,
+        clientIp: extractClientIp(request),
       });
 
       return Response.json({
@@ -69,8 +79,9 @@ export async function POST(request: NextRequest) {
     }
   } catch (error) {
     console.error('Create payment error:', error);
+    const message = error instanceof Error ? error.message : '创建订单失败';
     return Response.json(
-      { success: false, error: '创建订单失败' },
+      { success: false, error: message },
       { status: 500 }
     );
   }
